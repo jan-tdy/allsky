@@ -152,6 +152,7 @@ class ALLSKY {
 		this.#addTimestamp('wifi');
 		this.#addTimestamp('system');
 		this.#addTimestamp('auth_conf');
+		this.#addTimestamp('api_users');
 		this.#addTimestamp('support');
 	}
 

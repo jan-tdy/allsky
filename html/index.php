@@ -193,6 +193,12 @@ $pageInfo = [
 		"headerTitle" => "Update WebUI User / Password",
 		"help" => "docs/allsky_guide/using/access_control.html"
 	],
+	"api_users" => [
+		"title" => "API Users",
+		"icon" => "fa fa-key fa-fw",
+		"headerTitle" => "Allsky API Users",
+		"help" => "docs/allsky_api.html#creating-users"
+	],
 	"support" => [
 		"title" => "Getting Support",
 		"icon" => "fa fa-question fa-fw",
@@ -499,6 +505,10 @@ function insertPage($p)
 			break;
 		case "auth_conf":
 			include_once("includes/admin.php");
+			break;
+		case "api_users":
+			include_once("includes/apiusers.php");
+			DisplayApiUsers();
 			break;
 		case "support":
 			include_once("includes/$p.php");
@@ -917,6 +927,7 @@ if ($page == "login") {
 									<?php
 									insertMenuItem('system', "", "dropdown");
 									insertMenuItem('auth_conf', "", "dropdown");
+									insertMenuItem('api_users', "", "dropdown");
 									?>
 								</ul>
 							</li>

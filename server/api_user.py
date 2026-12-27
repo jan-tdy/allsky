@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Manage API users, e.g., a read-only user for Home Assistant.
 
-Usage: api_user.py add USER [--full] | passwd USER | delete USER | list
+Usage: api_user.py [--json] [--managed-only] add USER [--full] | passwd USER | delete USER | list
 
-The password is generated and shown once.  Run it as the Allsky user:
+Passwords are generated and shown once.  Run it as the Allsky user:
     ${ALLSKY_HOME}/venv/bin/python ${ALLSKY_HOME}/server/api_user.py add homeassistant
+
+--managed-only (used by the WebUI) only allows read-only users to be added,
+changed or deleted; all other users are listed but never touched.
 """
 import argparse
 import json
@@ -23,52 +26,103 @@ if variables.is_file():
         os.environ.setdefault(key, "" if value is None else str(value))
 
 import bcrypt
-from modules.auth_utils import DEFAULT_AUTH_USERNAME, get_db_path, get_full_permissions, init_auth_db
+from modules.auth_utils import (
+    DEFAULT_AUTH_USERNAME, get_db_path, get_full_permissions, init_auth_db, load_env_credentials,
+)
 
 READ_ONLY = {"allsky": ["read"]}
+USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+
+
+class UserError(Exception):
+    pass
+
+
+def access_of(perms):
+    if perms == READ_ONLY:
+        return "read-only"
+    return "full" if perms == get_full_permissions() else "custom"
+
+
+def new_password_hash():
+    password = secrets.token_urlsafe(24)
+    return password, bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+
+
+def run(args, conn):
+    if args.command == "list":
+        users = []
+        for name, raw in conn.execute("SELECT username, permissions FROM users ORDER BY username"):
+            perms = json.loads(raw)
+            users.append({"username": name, "access": access_of(perms), "managed": perms == READ_ONLY})
+        return {"users": users}
+
+    if not args.user or not USERNAME.fullmatch(args.user):
+        raise UserError("User name must be 1-32 letters, digits, '.', '_' or '-', starting with a letter or digit.")
+    row = conn.execute("SELECT permissions FROM users WHERE username = ?", (args.user,)).fetchone()
+    if args.managed_only and args.full:
+        raise UserError("Only read-only users can be added here.")
+
+    if args.command == "add":
+        if row:
+            raise UserError(f"User '{args.user}' already exists.")
+        reserved = {DEFAULT_AUTH_USERNAME.lower(), str(load_env_credentials()[0]).lower()}
+        if args.user.lower() in reserved:
+            raise UserError(f"'{args.user}' is reserved; use another name.")
+        password, hashed = new_password_hash()
+        perms = get_full_permissions() if args.full else READ_ONLY
+        conn.execute("INSERT INTO users (username, password, permissions) VALUES (?, ?, ?)",
+                     (args.user, hashed, json.dumps(perms)))
+        return {"username": args.user, "password": password}
+
+    if not row:
+        raise UserError(f"No user '{args.user}'.")
+    if args.user == DEFAULT_AUTH_USERNAME and args.command == "delete":
+        raise UserError(f"'{args.user}' is the built-in user.")
+    if args.managed_only and json.loads(row[0]) != READ_ONLY:
+        raise UserError(f"'{args.user}' is not a read-only user and cannot be changed here.")
+
+    if args.command == "delete":
+        conn.execute("DELETE FROM users WHERE username = ?", (args.user,))
+        return {"deleted": args.user}
+    password, hashed = new_password_hash()
+    conn.execute("UPDATE users SET password = ? WHERE username = ?", (hashed, args.user))
+    return {"username": args.user, "password": password}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    parser.add_argument("--managed-only", action="store_true", help="only read-only users can be changed")
     parser.add_argument("command", choices=["add", "passwd", "delete", "list"])
     parser.add_argument("user", nargs="?")
     parser.add_argument("--full", action="store_true", help="with 'add': allow everything, not just reading")
     args = parser.parse_args()
 
-    init_auth_db()
-    conn = sqlite3.connect(get_db_path())
     try:
-        if args.command == "list":
-            for name, perms in conn.execute("SELECT username, permissions FROM users ORDER BY username"):
-                print(f"{name}\t{perms}")
-            return 0
+        init_auth_db()
+        conn = sqlite3.connect(get_db_path(), timeout=10)
+        try:
+            result = run(args, conn)
+            conn.commit()
+        finally:
+            conn.close()
+    except UserError as err:
+        print(json.dumps({"error": str(err)}) if args.json else err)
+        return 1
+    except (sqlite3.Error, OSError, ValueError):
+        print(json.dumps({"error": "Could not use the user database."}) if args.json else "Could not use the user database.")
+        return 1
 
-        if not args.user or not re.fullmatch(r"[A-Za-z0-9._-]{1,32}", args.user):
-            parser.error("USER must be 1-32 letters, digits, '.', '_' or '-'")
-        exists = conn.execute("SELECT 1 FROM users WHERE username = ?", (args.user,)).fetchone()
-
-        if args.command == "delete":
-            if args.user == DEFAULT_AUTH_USERNAME:
-                parser.error(f"'{DEFAULT_AUTH_USERNAME}' is the built-in user")
-            conn.execute("DELETE FROM users WHERE username = ?", (args.user,))
-            print(f"Deleted '{args.user}'." if exists else f"No user '{args.user}'.")
-        else:
-            if args.command == "add" and exists:
-                parser.error(f"'{args.user}' already exists; use 'passwd' to change the password")
-            if args.command == "passwd" and not exists:
-                parser.error(f"No user '{args.user}'")
-            password = secrets.token_urlsafe(24)
-            hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
-            if args.command == "add":
-                perms = get_full_permissions() if args.full else READ_ONLY
-                conn.execute("INSERT INTO users (username, password, permissions) VALUES (?, ?, ?)",
-                             (args.user, hashed, json.dumps(perms)))
-            else:
-                conn.execute("UPDATE users SET password = ? WHERE username = ?", (hashed, args.user))
-            print(f"User: {args.user}\nPassword: {password}")
-        conn.commit()
-    finally:
-        conn.close()
+    if args.json:
+        print(json.dumps(result))
+    elif "users" in result:
+        for user in result["users"]:
+            print(f"{user['username']}\t{user['access']}")
+    elif "deleted" in result:
+        print(f"Deleted '{result['deleted']}'.")
+    else:
+        print(f"User: {result['username']}\nPassword: {result['password']}")
     return 0
 
 

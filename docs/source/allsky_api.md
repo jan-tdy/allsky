@@ -33,7 +33,9 @@ By default the server only listens on the Pi itself (`127.0.0.1`). To let anothe
     A reverse proxy running on the Pi makes every request look like it comes from the Pi, so the server treats any request with a `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header as remote.
 
 ### Creating users { data-toc-label="Creating users" }
-A client that only reads data, such as Home Assistant, should not use the full-access login. Create a read-only user (the password is generated and shown once):
+A client that only reads data, such as Home Assistant, should not use the full-access login. The easiest way is the WebUI: open `System` > `API Users` to add a read-only user, give a user a new password, or delete one. The password is generated and shown once. This page needs the WebUI login to be turned on, and it never changes users with more than read-only access.
+
+Without the WebUI, create a read-only user on the Pi (the password is generated and shown once):
 
 ~~~
 ${ALLSKY_HOME}/venv/bin/python ${ALLSKY_HOME}/server/api_user.py add homeassistant
